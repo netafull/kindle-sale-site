@@ -948,7 +948,10 @@ def identity_nav_html(index: dict) -> str:
 
 def generate_sitemap(data: dict, extra_urls=None) -> str:
     site_url = CONFIG.get("site_url", "")
-    lastmod = data["fetched_at"][:10]
+    # fetched_atはUTC。日本時間の日付に直す(0〜9時に前日になるのを防ぐ)
+    lastmod = (
+        datetime.datetime.fromisoformat(data["fetched_at"]).astimezone(JST).date().isoformat()
+    )
     extras = "".join(
         f"<url>\n<loc>{esc(u)}</loc>\n<lastmod>{lastmod}</lastmod>\n"
         f"<changefreq>daily</changefreq>\n</url>\n"
@@ -1355,7 +1358,7 @@ def generate_sale_campaigns(data: dict, today: datetime.date | None = None) -> l
     解釈できない企画は出さない(古さが分からないものは出さない)。
     today は日付での比較用(テストで固定する。省略時は実際の今日)
     """
-    today = today or datetime.date.today()
+    today = today or datetime.datetime.now(JST).date()
     max_age = CONFIG.get("widget_campaign_max_age_days", 30)
     found: dict[str, dict] = {}
     for c in data.get("campaigns") or []:

@@ -259,7 +259,7 @@ class SaleCampaigns(unittest.TestCase):
                 generate_site.CONFIG["widget_campaign_max_age_days"] = old
 
     def test_today_defaults_to_real_today(self):
-        today = datetime.date.today()
+        today = datetime.datetime.now(generate_site.JST).date()
         fresh = camp("今日", today.isoformat() + "T00:00:00+00:00", node="1")
         stale = camp("古い", (today - datetime.timedelta(days=60)).isoformat(), node="2")
         d = {"fetched_at": "x", "campaigns": [fresh, stale], "others": []}
