@@ -209,6 +209,43 @@ def get_campaign_candidates(access_token: str, partner_tag: str) -> list[dict]:
 # 落としたまま公開してしまうし、不採用ログを見ても原因が分からない
 GIVE_UPS = 0
 
+# 429が連続した回数(成功した応答で0に戻る)。共有のAmazon枠(家電ポチ・
+# 漫画ポチと共通)が尽きているときに、リトライを重ねて無駄打ちしない
+CONSECUTIVE_429 = 0
+MAX_CONSECUTIVE_429 = 5
+RETRY_AFTER_MAX_SEC = 60
+
+
+def retry_after_seconds(e: urllib.error.HTTPError, default: float) -> float:
+    """429応答のRetry-After(秒)を読む。無い・読めないときはdefault。上限60秒"""
+    try:
+        raw = e.headers.get("Retry-After") if e.headers else None
+        if raw is None:
+            return default
+        return max(0.0, min(float(raw), RETRY_AFTER_MAX_SEC))
+    except (TypeError, ValueError, AttributeError):
+        return default
+
+
+def on_rate_limited(e: urllib.error.HTTPError, attempt: int) -> bool:
+    """429を受けたときの共通処理。リトライするならTrue(待機済み)。
+
+    連続回数が上限に達したら、それ以上リクエストせずに終了する
+    """
+    global CONSECUTIVE_429
+    CONSECUTIVE_429 += 1
+    if CONSECUTIVE_429 >= MAX_CONSECUTIVE_429:
+        print(
+            f"[error] 429が連続{CONSECUTIVE_429}回起きました。共有のAmazon枠を"
+            "使い切っている可能性が高いため、これ以上リクエストせず中止します",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if attempt < 2:
+        time.sleep(retry_after_seconds(e, 5 * (attempt + 1)))
+        return True
+    return False
+
 
 def give_up(label: str, reason: str) -> dict:
     """リトライ上限に達したことを記録する。戻り値は従来どおり空のdict。"""
@@ -232,15 +269,18 @@ def search_with_retry(
     authは {"token", "id", "secret"} を持つdict。401時はtokenを再取得して
     差し替える(呼び出し側にも新tokenが見えるようdictで持ち回る)。
     """
+    global CONSECUTIVE_429
     for attempt in range(3):
         try:
-            return search_items(
+            res = search_items(
                 auth["token"],
                 partner_tag,
                 browse_node_id=browse_node_id,
                 item_page=item_page,
                 sort_by=sort_by,
             )
+            CONSECUTIVE_429 = 0
+            return res
         except urllib.error.HTTPError as e:
             if e.code == 401 and attempt < 2:
                 try:
@@ -248,8 +288,7 @@ def search_with_retry(
                 except (urllib.error.URLError, TimeoutError, OSError):
                     pass
                 continue
-            if e.code == 429 and attempt < 2:
-                time.sleep(5 * (attempt + 1))
+            if e.code == 429 and on_rate_limited(e, attempt):
                 continue
             return give_up(
                 label,
@@ -269,9 +308,12 @@ def get_candidates_with_retry(auth: dict, partner_tag: str) -> list[dict]:
     ここは企画セクション全体の入口で、1回失敗しただけで掲載企画が
     丸ごと0件になる。商品検索と同じだけ粘る必要がある
     """
+    global CONSECUTIVE_429
     for attempt in range(3):
         try:
-            return get_campaign_candidates(auth["token"], partner_tag)
+            res = get_campaign_candidates(auth["token"], partner_tag)
+            CONSECUTIVE_429 = 0
+            return res
         except urllib.error.HTTPError as e:
             if e.code == 401 and attempt < 2:
                 try:
@@ -279,8 +321,7 @@ def get_candidates_with_retry(auth: dict, partner_tag: str) -> list[dict]:
                 except (urllib.error.URLError, TimeoutError, OSError):
                     pass
                 continue
-            if e.code == 429 and attempt < 2:
-                time.sleep(5 * (attempt + 1))
+            if e.code == 429 and on_rate_limited(e, attempt):
                 continue
             give_up(
                 "企画一覧の取得",
@@ -508,6 +549,7 @@ def merge_retained_entries(state: dict, new_state: dict) -> int:
     日付が壊れているエントリだけは履歴として使えないため引き継がない
     """
     kept = 0
+    dropped = 0
     for node_id, entry in state.items():
         if node_id in new_state:
             continue
@@ -515,9 +557,15 @@ def merge_retained_entries(state: dict, new_state: dict) -> int:
         try:
             datetime.date.fromisoformat(last_seen)
         except (TypeError, ValueError):
-            continue  # 日付が壊れているエントリは破棄する
+            dropped += 1  # 日付が壊れているエントリは破棄する
+            continue
         new_state[node_id] = entry
         kept += 1
+    if dropped:
+        print(
+            f"[warn] 日付が壊れているため{dropped}件の企画記録を引き継ぎませんでした",
+            file=sys.stderr,
+        )
     return kept
 
 
@@ -609,7 +657,9 @@ def main() -> int:
         # 割引が足りないのかを区別できるようにする
         fetched = 0
         give_ups_before = GIVE_UPS
+        failed_pages: list[int] = []
         for page in range(1, campaign_max_pages + 1):
+            before_page = GIVE_UPS
             res = search_with_retry(
                 auth,
                 partner_tag,
@@ -618,6 +668,8 @@ def main() -> int:
                 sort_by="Featured",
                 label=f"企画 {cand['name']} page {page}",
             )
+            if GIVE_UPS > before_page and page > 1:
+                failed_pages.append(page)
             if total is None:
                 total = (res.get("searchResult") or {}).get("totalResultCount")
             fetched += len(
@@ -670,6 +722,14 @@ def main() -> int:
                 }
             )
             accepted_asin_sets.append((cand["name"], cand_asins))
+            if failed_pages:
+                # 1ページ目で採用された企画の途中ページが取れていない。
+                # 冊数が欠けた状態で載るので、中止まではしないが記録する
+                print(
+                    f"[warn] 企画「{cand['name']}」は{'・'.join(map(str, failed_pages))}"
+                    "ページ目の取得に失敗したまま掲載します",
+                    file=sys.stderr,
+                )
             print(
                 f"企画「{cand['name']}」: "
                 f"{len(deduped[:items_per_campaign])}冊 (対象約{total}冊)"
@@ -764,10 +824,6 @@ def main() -> int:
     if kept:
         print(f"(検出されなかった{kept}企画の記録を保持)")
 
-    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    STATE_PATH.write_text(
-        json.dumps(new_state, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
     # 新しく始まった企画が上に来るよう、掲載開始日の降順で並べる
     campaigns.sort(
         key=lambda c: (c["since"], int(c["node_id"])), reverse=True
@@ -779,6 +835,7 @@ def main() -> int:
         seen = set()
         items = []
         dropped = 0
+        later_page_failures = 0
         # 旧形式(browse_node_id: 単一)と新形式(browse_node_ids: 配列)の両対応
         node_ids = genre.get("browse_node_ids") or [genre.get("browse_node_id")]
         for node_id, sort_by, page in (
@@ -787,6 +844,7 @@ def main() -> int:
             for s in SORT_ORDERS
             for p in range(1, pages + 1)
         ):
+            before_page = GIVE_UPS
             res = search_with_retry(
                 auth,
                 partner_tag,
@@ -795,6 +853,19 @@ def main() -> int:
                 sort_by=sort_by,
                 label=f"{genre['name']} page {page}",
             )
+            if GIVE_UPS > before_page:
+                if page == 1:
+                    # 1ページ目が取れないノードがあると、「その他のセール本」・
+                    # ウィジェット・漫画の元データが黙って縮んだまま公開される。
+                    # 前回の公開を残すため、残りを叩かずに中止する
+                    print(
+                        f"[error] ジャンル「{genre['name']}」(node {node_id}・{sort_by})の"
+                        "1ページ目が取得できませんでした。前回の公開内容を上書きしないよう"
+                        "中止します",
+                        file=sys.stderr,
+                    )
+                    return 1
+                later_page_failures += 1
             parsed_items, no_discount = parse_items(res, partner_tag, min_saving)
             dropped += no_discount
             for parsed in parsed_items:
@@ -803,6 +874,12 @@ def main() -> int:
                     items.append(parsed)
             time.sleep(1.2)
 
+        if later_page_failures:
+            print(
+                f"[warn] ジャンル「{genre['name']}」で2ページ目以降の取得失敗が"
+                f"{later_page_failures}件ありました(冊数が減っている可能性)",
+                file=sys.stderr,
+            )
         genres.append({"name": genre["name"], "items": items})
         print(f"{genre['name']}スキャン: セール品{len(items)}冊 (割引不足で{dropped}冊除外)")
 
@@ -825,6 +902,13 @@ def main() -> int:
         # 空サイトで前回のデプロイを上書きしないよう失敗させる
         print("[error] 全企画・その他とも0冊のため中止します", file=sys.stderr)
         return 1
+
+    # 状態の保存はジャンル走査のガードを通過した後に行う。取得に失敗した回に
+    # 掲載開始日だけ進めない
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    STATE_PATH.write_text(
+        json.dumps(new_state, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
 
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_PATH.write_text(

@@ -9,7 +9,7 @@
 ## 仕組み
 
 ```
-GitHub Actions (毎時実行)
+GitHub Actions (Cloud Schedulerから4時間ごとに起動)
   → scripts/fetch_sales.py   Creators APIから割引中のKindle本を取得 → data/sales.json
   → scripts/generate_site.py HTML + RSS を生成 → docs/
   → GitHub Pages にデプロイ
@@ -57,7 +57,7 @@ Settings → Pages → Source を **GitHub Actions** に設定。
 
 ### 5. 動作確認
 
-Actions タブ →「Update Kindle sale site」→ Run workflow で手動実行。成功すると `https://<ユーザー名>.github.io/kindle-sale-site/` で公開されます。以降は毎時7分に自動更新されます。
+Actions タブ →「Update Kindle sale site」→ Run workflow で手動実行。成功すると `https://<ユーザー名>.github.io/kindle-sale-site/` で公開されます。以降は Cloud Scheduler の設定(現在は4時間ごと)に従って自動更新されます。
 
 ## カスタマイズ (config.json)
 
