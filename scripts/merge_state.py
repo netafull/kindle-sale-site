@@ -10,6 +10,8 @@
     last_seenは新しい方を採用
   - notified(通知済みフラグ)はどちらかが立っていれば立てる
     (落とすと、既に通知した企画の通知がもう一度飛ぶ)
+  - peak_total(過去最大の対象冊数)は大きい方を採用
+    (落とすと、激減した企画が開催中として載り続ける)
   - 片方にしかない企画ノードID: そのまま残す
 
 .gitattributes と .git/config への登録は scripts/setup_merge_driver.sh が行う。
@@ -51,6 +53,14 @@ def main() -> int:
             # last_seenは新しい方を優先(猶予期間の判定を正しく保つ)
             if entry.get("last_seen", "") > merged[key].get("last_seen", ""):
                 merged[key]["last_seen"] = entry["last_seen"]
+            # 過去最大の対象冊数は大きい方を優先(終了判定の基準を下げない)
+            peaks = [
+                v
+                for v in (entry.get("peak_total"), merged[key].get("peak_total"))
+                if isinstance(v, int) and not isinstance(v, bool)
+            ]
+            if peaks:
+                merged[key]["peak_total"] = max(peaks)
             # 通知済みフラグは立っている方を優先(同じ企画の通知の重複を防ぐ)
             if entry.get("notified") or merged[key].get("notified"):
                 merged[key]["notified"] = True

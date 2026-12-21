@@ -19,6 +19,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -46,6 +47,14 @@ STATE_PATH = ROOT / "data" / "campaign_state.json"
 # 送信予定の通知の置き場。実際の送信はサイトが公開されたあとに
 # scripts/notify.py が行う。コミットしない一時ファイル
 NOTIFY_PATH = ROOT / "data" / "pending_notification.json"
+
+# 日替わりセールは休みの側の企画ノードが対象1000冊→3〜8冊に激減し、
+# 終了後も3冊だけ残る。「3冊以上」だけでは開催中として載り続けるため、
+# 過去最大の対象冊数のこの割合を下回ったら終了とみなす
+ENDED_TOTAL_RATIO = 0.1
+# 同名の企画どうしを「同じセールの器」とみなす初検出日の差(日)。
+# これを超えて離れた同名は別の回なので、古い回が新しい回を隠さないよう両方残す
+SAME_NAME_MAX_GAP_DAYS = 30
 
 RESOURCES = [
     "itemInfo.title",
@@ -537,6 +546,86 @@ def load_state() -> dict:
         sys.exit(1)
 
 
+def is_positive_int(v) -> bool:
+    """正の整数か。boolはintの子クラスなので除く(stateの手編集・破損対策)。"""
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def next_peak_total(prev, total):
+    """企画の過去最大の対象冊数を更新する。不正値は無視し、どちらも無ければNone。"""
+    vals = [v for v in (prev, total) if is_positive_int(v)]
+    return max(vals) if vals else None
+
+
+def is_shrunk_campaign(total, peak_total) -> bool:
+    """対象冊数が過去最大から激減していれば終了とみなす。
+
+    totalが取れていない(None)ときは判定しない。API不調で終了扱いにして
+    掲載中の企画を落とさないため。
+    """
+    if not is_positive_int(total) or not is_positive_int(peak_total):
+        return False
+    return total < peak_total * ENDED_TOTAL_RATIO
+
+
+def normalize_campaign_name(name: str) -> str:
+    """同名判定用。「年末祭」と「 年末祭」のような空白・全半角・大小の違いを無視する。"""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", name or "")).lower()
+
+
+def dedupe_same_name_campaigns(
+    campaigns: list[dict], state: dict, today: str
+) -> tuple[list[dict], list[str]]:
+    """同名企画(セールの器が2つ)のうち、対象冊数の多い方だけ残す。
+
+    返り値は(残す企画, 落とした理由の一覧)。並び順は変えない。同数なら
+    初検出日が新しい方、それも同じならnode_idが大きい方。stateに無い企画は
+    今日=最新とみなす。初検出日の差がSAME_NAME_MAX_GAP_DAYSを超える組は
+    別の回なので落とさない。
+    """
+
+    def first_seen_of(c: dict) -> datetime.date:
+        entry = state.get(c["node_id"])
+        raw = entry.get("first_seen") if isinstance(entry, dict) else None
+        try:
+            return datetime.date.fromisoformat(raw or today)
+        except (TypeError, ValueError):
+            return datetime.date.fromisoformat(today)
+
+    def rank(c: dict):
+        total = c.get("total")
+        return (
+            total if is_positive_int(total) else 0,
+            first_seen_of(c),
+            int(c["node_id"]),
+        )
+
+    kept = []
+    dropped = []
+    for c in campaigns:
+        key = normalize_campaign_name(c["name"])
+        beaten_by = next(
+            (
+                d
+                for d in campaigns
+                if d is not c
+                and normalize_campaign_name(d["name"]) == key
+                and abs((first_seen_of(d) - first_seen_of(c)).days)
+                <= SAME_NAME_MAX_GAP_DAYS
+                and rank(d) > rank(c)
+            ),
+            None,
+        )
+        if beaten_by is None:
+            kept.append(c)
+        else:
+            dropped.append(
+                f"{c['name']}(node {c['node_id']}・対象{c.get('total')}冊・"
+                f"同名で対象が多い node {beaten_by['node_id']} を優先)"
+            )
+    return kept, dropped
+
+
 def merge_retained_entries(state: dict, new_state: dict) -> int:
     """今回検出されなかった企画の記録を new_state に引き継ぎ、件数を返す。
 
@@ -638,6 +727,10 @@ def main() -> int:
     # セールが3つとも同一の23冊)。既に採用した企画とほぼ同じ顔ぶれなら
     # 中身のない箱とみなして掲載しない
     accepted_asin_sets: list[tuple[str, set]] = []
+    # 激減で終了とみなして落とした企画の数。落としても検索リクエストは
+    # 使い済みなので、掲載枠を1つ使ったものとして数える。数えないと、
+    # 落とすたびに次の候補を余分に走査してAmazonへのリクエストが増える
+    ended_count = 0
     # 取得に失敗したせいで、前から追っていた企画を落とそうとしている場合を
     # 控える。「企画が全部消えたら中止」だけでは、30件中25件が取りこぼしで
     # 消えても5件残っていれば公開されてしまう(家電ポチと同じ穴)
@@ -648,7 +741,7 @@ def main() -> int:
             f"(うち上位{min(campaign_scan_limit, len(candidates))}件をスキャン)"
         )
     for cand in candidates[:campaign_scan_limit]:
-        if len(campaigns) >= max_campaigns:
+        if len(campaigns) + ended_count >= max_campaigns:
             break
         items: list[dict] = []
         seen: set[str] = set()
@@ -697,6 +790,8 @@ def main() -> int:
         items.sort(key=sort_key, reverse=True)
         deduped = dedupe_series(items)
         cand_asins = {i["asin"] for i in deduped}
+        prev_entry = state.get(cand["id"])
+        prev_peak = prev_entry.get("peak_total") if isinstance(prev_entry, dict) else None
         dup_of = next(
             (
                 name
@@ -708,6 +803,12 @@ def main() -> int:
         )
         if len(deduped) >= 3 and dup_of:
             skipped.append(f"{cand['name']}(「{dup_of}」と同一内容のため不採用)")
+        elif len(deduped) >= 3 and is_shrunk_campaign(total, prev_peak):
+            ended_count += 1
+            skipped.append(
+                f"{cand['name']}(対象{total}冊・過去最大"
+                f"{prev_peak}冊のため終了とみなす)"
+            )
         elif len(deduped) >= 3:
             campaigns.append(
                 {
@@ -746,6 +847,17 @@ def main() -> int:
                 if cand["id"] in state:
                     lost.append(f"{cand['name']}({give_ups_here}回失敗)")
             skipped.append(f"{cand['name']}({reason})")
+
+    # 同じセールの器が2つ並ぶ日替わり企画は、中身のある方だけ載せる。
+    # stateを使うfirst_seen付与より前に行い、落とした側はstateに入れない
+    # (merge_retained_entriesが既存の記録を保持する)
+    today_str = datetime.datetime.now(
+        datetime.timezone(datetime.timedelta(hours=9))
+    ).date().isoformat()
+    campaigns, same_name_dropped = dedupe_same_name_campaigns(
+        campaigns, state, today_str
+    )
+    skipped.extend(same_name_dropped)
 
     if skipped:
         print(f"セール品が足りず不採用: {' / '.join(skipped)}")
@@ -815,6 +927,9 @@ def main() -> int:
             "name": c["name"],
             "notified": notified,
         }
+        peak = next_peak_total(entry.get("peak_total"), c.get("total"))
+        if peak is not None:
+            new_state[c["node_id"]]["peak_total"] = peak
 
     # 今回検出されなかった企画の記録も保持する。開催中でも掲載条件
     # (1ページ目にセール品3冊以上)を一時的に満たさず検出から外れることが

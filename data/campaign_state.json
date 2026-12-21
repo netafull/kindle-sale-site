@@ -186,7 +186,8 @@
     "first_seen_at": "2026-12-14T05:41:10+09:00",
     "last_seen": "2026-12-21",
     "name": "Amazonマンガ年末祭",
-    "notified": true
+    "notified": true,
+    "peak_total": 1000
   },
   "221668959051": {
     "first_seen": "2026-08-04",
@@ -214,7 +215,8 @@
     "first_seen_at": "2026-12-15T01:41:09+09:00",
     "last_seen": "2026-12-19",
     "name": "Amazonマンガ 年末祭",
-    "notified": true
+    "notified": true,
+    "peak_total": 1000
   },
   "225537748051": {
     "first_seen": "2026-12-16",
