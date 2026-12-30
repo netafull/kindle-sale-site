@@ -79,14 +79,6 @@
     "notified": true,
     "peak_total": 141
   },
-  "225063563051": {
-    "first_seen": "2026-12-10",
-    "first_seen_at": "2026-12-10T13:41:35+09:00",
-    "last_seen": "2026-12-31",
-    "name": "翔泳社Kindle本クリスマスセール",
-    "notified": true,
-    "peak_total": 509
-  },
   "225063533051": {
     "first_seen": "2026-12-24",
     "first_seen_at": "2026-12-24T13:41:04+09:00",
@@ -126,14 +118,6 @@
     "name": "最大70%OFF ビジネス経済書",
     "notified": true,
     "peak_total": 1000
-  },
-  "224588166051": {
-    "first_seen": "2026-12-10",
-    "first_seen_at": "2026-12-10T13:41:35+09:00",
-    "last_seen": "2026-12-31",
-    "name": "Kindle本クリスマスセール ｜ SBクリエイティブ特集",
-    "notified": true,
-    "peak_total": 221
   },
   "224494087051": {
     "first_seen": "2026-11-12",
@@ -242,7 +226,7 @@
   "223448403051": {
     "first_seen": "2026-10-14",
     "first_seen_at": "2026-10-14T15:41:13+09:00",
-    "last_seen": "2026-12-30",
+    "last_seen": "2026-12-31",
     "name": "マンガスタンプカード",
     "notified": true,
     "peak_total": 1000
@@ -250,10 +234,26 @@
   "222732532051": {
     "first_seen": "2026-09-11",
     "first_seen_at": "2026-09-11T05:41:20+09:00",
-    "last_seen": "2026-12-30",
+    "last_seen": "2026-12-31",
     "name": "秋の特別セール",
     "notified": true,
     "peak_total": 1000
+  },
+  "225063563051": {
+    "first_seen": "2026-12-10",
+    "first_seen_at": "2026-12-10T13:41:35+09:00",
+    "last_seen": "2026-12-31",
+    "name": "翔泳社Kindle本クリスマスセール",
+    "notified": true,
+    "peak_total": 509
+  },
+  "224588166051": {
+    "first_seen": "2026-12-10",
+    "first_seen_at": "2026-12-10T13:41:35+09:00",
+    "last_seen": "2026-12-31",
+    "name": "Kindle本クリスマスセール ｜ SBクリエイティブ特集",
+    "notified": true,
+    "peak_total": 221
   },
   "225481765051": {
     "first_seen": "2026-12-24",
